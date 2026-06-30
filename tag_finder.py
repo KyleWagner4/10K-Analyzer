@@ -52,9 +52,9 @@ def search_tags(us_gaap_tags, search_terms):
 
 
 # ── EDIT THESE TWO THINGS PER INVESTIGATION ─────────────────────────
-TICKER_TO_CHECK = "ETSY"
+TICKER_TO_CHECK = "PEP"
 SEARCH_TERMS = {
-    "Debt (broad)": ["debt", "convertiblenotes", "notespayable"],
+    "Receivable (broad)": ["receivable"],
 }
 
 # ─────────────────────────────────────────────────────────────────

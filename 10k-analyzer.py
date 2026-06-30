@@ -87,8 +87,6 @@ def merge_series(*series_lists):
 
 
 # ── METRIC DEFINITIONS ─────────────────────────────────────────────
-# Each metric maps to one or more candidate XBRL tags, tried and merged
-# together (handles tag transitions, e.g. Revenues -> RevenueFromContract...)
 METRIC_TAGS = {
     # Income Statement
     "revenue": ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"],
@@ -111,9 +109,9 @@ METRIC_TAGS = {
     "current_liabilities": ["LiabilitiesCurrent"],
     "stockholders_equity": ["StockholdersEquity"],
     "cash": ["CashAndCashEquivalentsAtCarryingValue"],
-    "long_term_debt": ["LongTermDebtNoncurrent", "LongTermDebt", "UnsecuredLongTermDebt", "DebtAndCapitalLeaseObligations"],
+    "long_term_debt": ["LongTermDebtNoncurrent", "LongTermDebt", "UnsecuredLongTermDebt", "DebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"],
     "inventory": ["InventoryNet"],
-    "accounts_receivable": ["AccountsReceivableNetCurrent"],
+    "accounts_receivable": ["AccountsReceivableNetCurrent", "AccountsNotesAndLoansReceivableNetCurrent"],
 
     # Cash Flow Statement
     "operating_cash_flow": ["NetCashProvidedByUsedInOperatingActivities"],
@@ -124,7 +122,6 @@ METRIC_TAGS = {
     "buybacks": ["PaymentsForRepurchaseOfCommonStock"],
 }
 
-# Which metrics belong on which tab, and their display labels
 INCOME_STATEMENT_ROWS = [
     ("revenue", "Revenue"),
     ("cost_of_revenue", "Cost of Revenue"),
@@ -161,20 +158,27 @@ CASH_FLOW_ROWS = [
     ("buybacks", "Share Buybacks"),
 ]
 
+# Third element: "pct" / "ratio" / "dollars". Fourth element: "high" or "low"
+# indicates which direction is better, for comps winner-highlighting.
 RATIO_ROWS = [
-    ("net_margin", "Net Margin", "pct"),
-    ("gross_margin", "Gross Margin", "pct"),
-    ("operating_margin", "Operating Margin", "pct"),
-    ("roa", "Return on Assets (ROA)", "pct"),
-    ("roe", "Return on Equity (ROE)", "pct"),
-    ("current_ratio", "Current Ratio", "ratio"),
-    ("debt_to_equity", "Debt / Equity", "ratio"),
-    ("free_cash_flow", "Free Cash Flow", "dollars"),
+    ("net_margin", "Net Margin", "pct", "high"),
+    ("gross_margin", "Gross Margin", "pct", "high"),
+    ("operating_margin", "Operating Margin", "pct", "high"),
+    ("roa", "Return on Assets (ROA)", "pct", "high"),
+    ("roe", "Return on Equity (ROE)", "pct", "high"),
+    ("current_ratio", "Current Ratio", "ratio", "high"),
+    ("debt_to_equity", "Debt / Equity", "ratio", "low"),
+    ("free_cash_flow", "Free Cash Flow", "dollars", "high"),
 ]
+
+ALL_TAB_ROWS = {
+    "income": INCOME_STATEMENT_ROWS,
+    "balance": BALANCE_SHEET_ROWS,
+    "cashflow": CASH_FLOW_ROWS,
+}
 
 
 def fetch_all_metrics(us_gaap_tags):
-    """Pull every defined metric, merging tag variants where needed."""
     results = {}
     for metric_name, tag_candidates in METRIC_TAGS.items():
         series_list = [get_annual_series(us_gaap_tags, tag) for tag in tag_candidates]
@@ -184,8 +188,6 @@ def fetch_all_metrics(us_gaap_tags):
 
 
 def combine_all_metrics(metric_series_dict):
-    """Combine every metric series into one dict keyed by fiscal year,
-    with computed ratios layered on top."""
     combined = {}
     for metric_name, series in metric_series_dict.items():
         for e in series or []:
@@ -207,11 +209,15 @@ def combine_all_metrics(metric_series_dict):
         capex = vals.get("capex")
         cogs = vals.get("cost_of_revenue")
 
-        # Computed fallback: some companies (e.g. Ford) don't tag Gross Profit
-        # directly, but it can be derived whenever both inputs are available
         if gp is None and rev is not None and cogs is not None:
             gp = rev - cogs
             vals["gross_profit"] = gp
+
+        # Computed fallback: some filers (e.g. Coca-Cola) don't tag Total
+        # Liabilities directly, treating it as an implied subtotal instead
+        if liabilities is None and assets is not None and equity is not None:
+            liabilities = assets - equity
+            vals["total_liabilities"] = liabilities
 
         if ni is not None and rev:
             vals["net_margin"] = round(ni / rev * 100, 2)
@@ -285,6 +291,22 @@ def fmt_eps(val):
     return f"${val:.2f}"
 
 
+def fmt_value(key, val):
+    if key in ("eps_basic", "eps_diluted"):
+        return fmt_eps(val)
+    return fmt_dollars(val)
+
+
+def winner(val_a, val_b, direction):
+    """Return 'a', 'b', or None - which value is better given direction."""
+    if val_a is None or val_b is None or val_a == val_b:
+        return None
+    if direction == "high":
+        return "a" if val_a > val_b else "b"
+    else:
+        return "a" if val_a < val_b else "b"
+
+
 PAGE_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -304,7 +326,7 @@ PAGE_TEMPLATE = """
   .masthead {
     border-bottom: 3px double #1c1c1a;
     padding: 32px 48px 20px;
-    max-width: 960px;
+    max-width: 1080px;
     margin: 0 auto;
   }
   .masthead-eyebrow {
@@ -318,10 +340,10 @@ PAGE_TEMPLATE = """
   .masthead h1 { font-size: 38px; font-weight: 700; letter-spacing: -0.5px; }
   .masthead-sub { font-size: 14px; color: #5c5a52; margin-top: 6px; font-style: italic; }
 
-  main { max-width: 960px; margin: 0 auto; padding: 36px 48px 80px; }
+  main { max-width: 1080px; margin: 0 auto; padding: 36px 48px 80px; }
 
   .search-box {
-    display: flex; gap: 10px; margin-bottom: 36px;
+    display: flex; gap: 10px; margin-bottom: 12px;
     border: 1px solid #1c1c1a; padding: 4px; background: #fff;
   }
   .search-box input {
@@ -330,12 +352,21 @@ PAGE_TEMPLATE = """
     letter-spacing: 1px; text-transform: uppercase; background: transparent;
   }
   .search-box input:focus { outline: none; }
+  .search-box .vs-label {
+    display: flex; align-items: center; padding: 0 6px;
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px;
+    color: #8a8475; letter-spacing: 1px;
+  }
   .search-box button {
     background: #1c1c1a; color: #faf8f3; border: none; padding: 12px 24px;
     font-family: 'IBM Plex Mono', monospace; font-size: 12px;
     letter-spacing: 1.5px; text-transform: uppercase; cursor: pointer;
   }
   .search-box button:hover { background: #8a5a2e; }
+  .search-hint {
+    font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; color: #8a8475;
+    margin-bottom: 30px; letter-spacing: 0.3px;
+  }
 
   .error-note {
     border-left: 3px solid #a33; background: #fdf2f2; padding: 14px 18px;
@@ -348,6 +379,9 @@ PAGE_TEMPLATE = """
     font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #8a5a2e;
     letter-spacing: 1px; text-transform: uppercase; margin-top: 4px;
   }
+  .entity-header.dual h2 { font-size: 22px; }
+  .dual-names { display: flex; gap: 40px; }
+  .dual-names > div { flex: 1; }
 
   .year-select-row {
     display: flex; align-items: center; gap: 12px; margin-bottom: 28px;
@@ -374,6 +408,7 @@ PAGE_TEMPLATE = """
   .tab-button.active { background: #faf8f3; color: #1c1c1a; font-weight: 600; }
   .tab-content { display: none; padding-top: 30px; max-width: 640px; }
   .tab-content.active { display: block; }
+  .tab-content.dual { max-width: 100%; }
 
   .stat-row {
     display: flex; justify-content: space-between; align-items: baseline;
@@ -389,13 +424,33 @@ PAGE_TEMPLATE = """
   }
   .negative { color: #a33; }
 
+  /* dual comparison table */
+  .compare-table { width: 100%; border-collapse: collapse; }
+  .compare-table th {
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 1px;
+    text-transform: uppercase; color: #5c5a52; text-align: right;
+    padding: 10px 14px; border-bottom: 2px solid #1c1c1a;
+  }
+  .compare-table th:first-child { text-align: left; }
+  .compare-table td {
+    text-align: right; padding: 12px 14px; border-bottom: 1px solid #ebe7dd;
+    font-family: 'IBM Plex Mono', monospace; font-size: 14.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .compare-table td:first-child {
+    text-align: left; font-family: 'Source Serif 4', Georgia, serif; font-size: 15px;
+  }
+  .compare-table tr:hover { background: #f3efe4; }
+  .win { color: #2a6b3f; font-weight: 700; }
+  .win::after { content: " ▲"; font-size: 10px; }
+
   .period-note {
     font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #8a8475;
     margin-bottom: 18px; letter-spacing: 0.5px;
   }
 
   footer {
-    max-width: 960px; margin: 40px auto 0; padding: 20px 48px;
+    max-width: 1080px; margin: 40px auto 0; padding: 20px 48px;
     border-top: 1px solid #d8d3c8; font-family: 'IBM Plex Mono', monospace;
     font-size: 10.5px; color: #8a8475; letter-spacing: 0.5px;
   }
@@ -411,18 +466,34 @@ PAGE_TEMPLATE = """
 
 <main>
   <form class="search-box" method="GET" action="/">
-    <input type="text" name="ticker" placeholder="Enter ticker, e.g. AAPL" value="{{ ticker or '' }}" autofocus>
+    <input type="text" name="ticker" placeholder="Ticker, e.g. AAPL" value="{{ ticker_a or '' }}" autofocus>
+    <span class="vs-label">vs (optional)</span>
+    <input type="text" name="ticker_b" placeholder="Ticker to compare, e.g. MSFT" value="{{ ticker_b or '' }}">
     <button type="submit">Analyze</button>
   </form>
+  <p class="search-hint">Leave the second field blank for a single-company view, or fill both to compare side by side.</p>
 
   {% if error %}
   <div class="error-note">{{ error }}</div>
   {% endif %}
 
-  {% if entity_name %}
-  <div class="entity-header">
-    <h2>{{ entity_name }}</h2>
-    <p class="meta">{{ ticker }} &nbsp;·&nbsp; Annual figures, most recent filings, USD</p>
+  {% if entity_a %}
+  <div class="entity-header {{ 'dual' if entity_b else '' }}">
+    {% if entity_b %}
+    <div class="dual-names">
+      <div>
+        <h2>{{ entity_a }}</h2>
+        <p class="meta">{{ ticker_a }}</p>
+      </div>
+      <div>
+        <h2>{{ entity_b }}</h2>
+        <p class="meta">{{ ticker_b }}</p>
+      </div>
+    </div>
+    {% else %}
+    <h2>{{ entity_a }}</h2>
+    <p class="meta">{{ ticker_a }} &nbsp;·&nbsp; Annual figures, most recent filings, USD</p>
+    {% endif %}
   </div>
 
   <div class="year-select-row">
@@ -434,7 +505,8 @@ PAGE_TEMPLATE = """
     </select>
   </div>
   <form id="year-form" method="GET" action="/" style="display:none;">
-    <input type="hidden" name="ticker" value="{{ ticker }}">
+    <input type="hidden" name="ticker" value="{{ ticker_a }}">
+    <input type="hidden" name="ticker_b" value="{{ ticker_b }}">
   </form>
   <script>
     document.getElementById('year-select').addEventListener('change', function() {
@@ -449,49 +521,71 @@ PAGE_TEMPLATE = """
     <button class="tab-button" onclick="showTab(event, 'ratios')">Ratios &amp; Valuation</button>
   </div>
 
-  {% set year_data = combined.get(selected_year, {}) %}
+  {% set year_a = combined_a.get(selected_year, {}) %}
+  {% set year_b = combined_b.get(selected_year, {}) if combined_b else {} %}
 
-  <div id="income" class="tab-content active">
-    <p class="period-note">Period ending {{ year_data.get('period_end', '—') }}</p>
-    {% for key, label in income_rows %}
-      {% set val = year_data.get(key) %}
+  {% for tab_id, rows in [('income', income_rows), ('balance', balance_rows), ('cashflow', cashflow_rows)] %}
+  <div id="{{ tab_id }}" class="tab-content {{ 'active' if tab_id == 'income' else '' }} {{ 'dual' if entity_b else '' }}">
+    <p class="period-note">Period ending {{ year_a.get('period_end', '—') }}</p>
+
+    {% if entity_b %}
+    <table class="compare-table">
+      <thead><tr><th>Line Item</th><th>{{ ticker_a }}</th><th>{{ ticker_b }}</th></tr></thead>
+      <tbody>
+        {% for key, label in rows %}
+        {% set val_a = year_a.get(key) %}
+        {% set val_b = year_b.get(key) %}
+        {% set w = winner(val_a, val_b, 'high') %}
+        <tr>
+          <td>{{ label }}</td>
+          <td class="{{ 'win' if w == 'a' else '' }} {{ 'negative' if val_a and val_a < 0 else '' }}">{{ fmt_value(key, val_a) }}</td>
+          <td class="{{ 'win' if w == 'b' else '' }} {{ 'negative' if val_b and val_b < 0 else '' }}">{{ fmt_value(key, val_b) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    {% for key, label in rows %}
+      {% set val = year_a.get(key) %}
       <div class="stat-row">
         <span class="stat-label">{{ label }}</span>
-        {% if key in ['eps_basic', 'eps_diluted'] %}
-          <span class="stat-value {{ 'negative' if val and val < 0 else '' }}">{{ fmt_eps(val) }}</span>
-        {% else %}
-          <span class="stat-value {{ 'negative' if val and val < 0 else '' }}">{{ fmt_dollars(val) }}</span>
-        {% endif %}
+        <span class="stat-value {{ 'negative' if val and val < 0 else '' }}">{{ fmt_value(key, val) }}</span>
       </div>
     {% endfor %}
+    {% endif %}
   </div>
+  {% endfor %}
 
-  <div id="balance" class="tab-content">
-    <p class="period-note">As of {{ year_data.get('period_end', '—') }}</p>
-    {% for key, label in balance_rows %}
-      {% set val = year_data.get(key) %}
-      <div class="stat-row">
-        <span class="stat-label">{{ label }}</span>
-        <span class="stat-value {{ 'negative' if val and val < 0 else '' }}">{{ fmt_dollars(val) }}</span>
-      </div>
-    {% endfor %}
-  </div>
+  <div id="ratios" class="tab-content {{ 'dual' if entity_b else '' }}">
+    <p class="period-note">Period ending {{ year_a.get('period_end', '—') }}</p>
 
-  <div id="cashflow" class="tab-content">
-    <p class="period-note">Period ending {{ year_data.get('period_end', '—') }}</p>
-    {% for key, label in cashflow_rows %}
-      {% set val = year_data.get(key) %}
-      <div class="stat-row">
-        <span class="stat-label">{{ label }}</span>
-        <span class="stat-value {{ 'negative' if val and val < 0 else '' }}">{{ fmt_dollars(val) }}</span>
-      </div>
-    {% endfor %}
-  </div>
-
-  <div id="ratios" class="tab-content">
-    <p class="period-note">Period ending {{ year_data.get('period_end', '—') }}</p>
-    {% for key, label, kind in ratio_rows %}
-      {% set val = year_data.get(key) %}
+    {% if entity_b %}
+    <table class="compare-table">
+      <thead><tr><th>Metric</th><th>{{ ticker_a }}</th><th>{{ ticker_b }}</th></tr></thead>
+      <tbody>
+        {% for key, label, kind, direction in ratio_rows %}
+        {% set val_a = year_a.get(key) %}
+        {% set val_b = year_b.get(key) %}
+        {% set w = winner(val_a, val_b, direction) %}
+        <tr>
+          <td>{{ label }}</td>
+          {% if kind == 'pct' %}
+          <td class="{{ 'win' if w == 'a' else '' }} {{ 'negative' if val_a and val_a < 0 else '' }}">{{ fmt_pct(val_a) }}</td>
+          <td class="{{ 'win' if w == 'b' else '' }} {{ 'negative' if val_b and val_b < 0 else '' }}">{{ fmt_pct(val_b) }}</td>
+          {% elif kind == 'ratio' %}
+          <td class="{{ 'win' if w == 'a' else '' }} {{ 'negative' if val_a and val_a < 0 else '' }}">{{ fmt_ratio(val_a) }}</td>
+          <td class="{{ 'win' if w == 'b' else '' }} {{ 'negative' if val_b and val_b < 0 else '' }}">{{ fmt_ratio(val_b) }}</td>
+          {% else %}
+          <td class="{{ 'win' if w == 'a' else '' }} {{ 'negative' if val_a and val_a < 0 else '' }}">{{ fmt_dollars(val_a) }}</td>
+          <td class="{{ 'win' if w == 'b' else '' }} {{ 'negative' if val_b and val_b < 0 else '' }}">{{ fmt_dollars(val_b) }}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    {% for key, label, kind, direction in ratio_rows %}
+      {% set val = year_a.get(key) %}
       <div class="stat-row">
         <span class="stat-label">{{ label }}</span>
         {% if kind == 'pct' %}
@@ -503,6 +597,7 @@ PAGE_TEMPLATE = """
         {% endif %}
       </div>
     {% endfor %}
+    {% endif %}
   </div>
 
   {% endif %}
@@ -528,25 +623,41 @@ function showTab(evt, tabId) {
 
 @app.route("/")
 def index():
-    ticker = request.args.get("ticker", "").strip()
-    entity_name = None
-    combined = None
+    ticker_a = request.args.get("ticker", "").strip()
+    ticker_b = request.args.get("ticker_b", "").strip()
+    entity_a = entity_b = None
+    combined_a = combined_b = None
     error = None
     fiscal_years = []
     selected_year = request.args.get("year", "")
 
-    if ticker:
-        entity_name, combined, error = fetch_company_data(ticker)
-        if combined:
-            fiscal_years = list(combined.keys())  # already sorted most-recent-first
-            if not selected_year or selected_year not in combined:
-                selected_year = fiscal_years[0]
+    if ticker_a:
+        entity_a, combined_a, error = fetch_company_data(ticker_a)
+
+        if not error and ticker_b:
+            entity_b, combined_b, error_b = fetch_company_data(ticker_b)
+            if error_b:
+                error = error_b
+                entity_b = None
+                combined_b = None
+
+        if combined_a:
+            fiscal_years = list(combined_a.keys())
+            if combined_b:
+                # Only offer years both companies actually have data for
+                years_b = set(combined_b.keys())
+                fiscal_years = [fy for fy in fiscal_years if fy in years_b]
+            if not selected_year or selected_year not in fiscal_years:
+                selected_year = fiscal_years[0] if fiscal_years else ""
 
     return render_template_string(
         PAGE_TEMPLATE,
-        ticker=ticker,
-        entity_name=entity_name,
-        combined=combined or {},
+        ticker_a=ticker_a,
+        ticker_b=ticker_b,
+        entity_a=entity_a,
+        entity_b=entity_b,
+        combined_a=combined_a or {},
+        combined_b=combined_b or {},
         error=error,
         fiscal_years=fiscal_years,
         selected_year=selected_year,
@@ -558,9 +669,12 @@ def index():
         fmt_pct=fmt_pct,
         fmt_ratio=fmt_ratio,
         fmt_eps=fmt_eps,
+        fmt_value=fmt_value,
+        winner=winner,
     )
 
 
 if __name__ == "__main__":
     app.run(debug=True, port=5050)
 
+    
