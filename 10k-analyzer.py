@@ -1,6 +1,7 @@
 from flask import Flask, request, render_template_string
 import requests
 from datetime import date
+import json
 
 app = Flask(__name__)
 
@@ -31,10 +32,6 @@ def period_days(entry):
 
 
 def get_annual_series(us_gaap_tags, tag_name):
-    """Pull and clean one annual 10-K series for a given us-gaap tag.
-    Handles both duration tags (income statement, cash flow) and instant
-    tags (balance sheet). Dedupes by END DATE alone, preferring whichever
-    entry is closest to a normal ~365-day period, then most recently filed."""
     if tag_name not in us_gaap_tags:
         return None
 
@@ -73,8 +70,6 @@ def get_annual_series(us_gaap_tags, tag_name):
 
 
 def merge_series(*series_lists):
-    """Merge multiple tag series into one deduped timeline by end date,
-    keeping the most recently filed value for any overlapping period."""
     merged = {}
     for series in series_lists:
         if not series:
@@ -86,9 +81,7 @@ def merge_series(*series_lists):
     return sorted(merged.values(), key=lambda e: e["end"])
 
 
-# ── METRIC DEFINITIONS ─────────────────────────────────────────────
 METRIC_TAGS = {
-    # Income Statement
     "revenue": ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"],
     "cost_of_revenue": ["CostOfRevenue", "CostOfGoodsAndServicesSold"],
     "gross_profit": ["GrossProfit"],
@@ -101,8 +94,6 @@ METRIC_TAGS = {
     "eps_basic": ["EarningsPerShareBasic"],
     "eps_diluted": ["EarningsPerShareDiluted"],
     "shares_outstanding": ["WeightedAverageNumberOfSharesOutstandingBasic"],
-
-    # Balance Sheet
     "total_assets": ["Assets"],
     "current_assets": ["AssetsCurrent"],
     "total_liabilities": ["Liabilities"],
@@ -112,8 +103,6 @@ METRIC_TAGS = {
     "long_term_debt": ["LongTermDebtNoncurrent", "LongTermDebt", "UnsecuredLongTermDebt", "DebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"],
     "inventory": ["InventoryNet"],
     "accounts_receivable": ["AccountsReceivableNetCurrent", "AccountsNotesAndLoansReceivableNetCurrent"],
-
-    # Cash Flow Statement
     "operating_cash_flow": ["NetCashProvidedByUsedInOperatingActivities"],
     "capex": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"],
     "investing_cash_flow": ["NetCashProvidedByUsedInInvestingActivities"],
@@ -158,8 +147,6 @@ CASH_FLOW_ROWS = [
     ("buybacks", "Share Buybacks"),
 ]
 
-# Third element: "pct" / "ratio" / "dollars". Fourth element: "high" or "low"
-# indicates which direction is better, for comps winner-highlighting.
 RATIO_ROWS = [
     ("net_margin", "Net Margin", "pct", "high"),
     ("gross_margin", "Gross Margin", "pct", "high"),
@@ -170,12 +157,6 @@ RATIO_ROWS = [
     ("debt_to_equity", "Debt / Equity", "ratio", "low"),
     ("free_cash_flow", "Free Cash Flow", "dollars", "high"),
 ]
-
-ALL_TAB_ROWS = {
-    "income": INCOME_STATEMENT_ROWS,
-    "balance": BALANCE_SHEET_ROWS,
-    "cashflow": CASH_FLOW_ROWS,
-}
 
 
 def fetch_all_metrics(us_gaap_tags):
@@ -213,8 +194,6 @@ def combine_all_metrics(metric_series_dict):
             gp = rev - cogs
             vals["gross_profit"] = gp
 
-        # Computed fallback: some filers (e.g. Coca-Cola) don't tag Total
-        # Liabilities directly, treating it as an implied subtotal instead
         if liabilities is None and assets is not None and equity is not None:
             liabilities = assets - equity
             vals["total_liabilities"] = liabilities
@@ -240,7 +219,6 @@ def combine_all_metrics(metric_series_dict):
 
 
 def fetch_company_data(ticker):
-    """Full pipeline: ticker -> CIK -> raw EDGAR data -> normalized combined metrics."""
     ticker_map = get_ticker_map()
     ticker = ticker.upper().strip()
 
@@ -298,7 +276,6 @@ def fmt_value(key, val):
 
 
 def winner(val_a, val_b, direction):
-    """Return 'a', 'b', or None - which value is better given direction."""
     if val_a is None or val_b is None or val_a == val_b:
         return None
     if direction == "high":
@@ -398,6 +375,7 @@ PAGE_TEMPLATE = """
 
   .tabs {
     display: flex; gap: 2px; margin-bottom: 0; border-bottom: 2px solid #1c1c1a;
+    flex-wrap: wrap;
   }
   .tab-button {
     font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; letter-spacing: 1px;
@@ -408,23 +386,20 @@ PAGE_TEMPLATE = """
   .tab-button.active { background: #faf8f3; color: #1c1c1a; font-weight: 600; }
   .tab-content { display: none; padding-top: 30px; max-width: 640px; }
   .tab-content.active { display: block; }
-  .tab-content.dual { max-width: 100%; }
+  .tab-content.wide { max-width: 100%; }
 
   .stat-row {
     display: flex; justify-content: space-between; align-items: baseline;
     padding: 14px 4px; border-bottom: 1px solid #ebe7dd;
   }
   .stat-row:hover { background: #f3efe4; }
-  .stat-label {
-    font-size: 15px; color: #3a382f;
-  }
+  .stat-label { font-size: 15px; color: #3a382f; }
   .stat-value {
     font-family: 'IBM Plex Mono', monospace; font-size: 16px; font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
   .negative { color: #a33; }
 
-  /* dual comparison table */
   .compare-table { width: 100%; border-collapse: collapse; }
   .compare-table th {
     font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 1px;
@@ -447,6 +422,19 @@ PAGE_TEMPLATE = """
   .period-note {
     font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #8a8475;
     margin-bottom: 18px; letter-spacing: 0.5px;
+  }
+
+  .charts-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 40px;
+    margin-top: 8px;
+  }
+  .chart-box {
+    background: #fff;
+    border: 1px solid #ebe7dd;
+    border-radius: 4px;
+    padding: 20px;
   }
 
   footer {
@@ -519,15 +507,15 @@ PAGE_TEMPLATE = """
     <button class="tab-button" onclick="showTab(event, 'balance')">Balance Sheet</button>
     <button class="tab-button" onclick="showTab(event, 'cashflow')">Cash Flow</button>
     <button class="tab-button" onclick="showTab(event, 'ratios')">Ratios &amp; Valuation</button>
+    <button class="tab-button" onclick="showTab(event, 'trends')">Trends</button>
   </div>
 
   {% set year_a = combined_a.get(selected_year, {}) %}
   {% set year_b = combined_b.get(selected_year, {}) if combined_b else {} %}
 
   {% for tab_id, rows in [('income', income_rows), ('balance', balance_rows), ('cashflow', cashflow_rows)] %}
-  <div id="{{ tab_id }}" class="tab-content {{ 'active' if tab_id == 'income' else '' }} {{ 'dual' if entity_b else '' }}">
+  <div id="{{ tab_id }}" class="tab-content {{ 'active' if tab_id == 'income' else '' }} {{ 'wide' if entity_b else '' }}">
     <p class="period-note">Period ending {{ year_a.get('period_end', '—') }}</p>
-
     {% if entity_b %}
     <table class="compare-table">
       <thead><tr><th>Line Item</th><th>{{ ticker_a }}</th><th>{{ ticker_b }}</th></tr></thead>
@@ -556,9 +544,8 @@ PAGE_TEMPLATE = """
   </div>
   {% endfor %}
 
-  <div id="ratios" class="tab-content {{ 'dual' if entity_b else '' }}">
+  <div id="ratios" class="tab-content {{ 'wide' if entity_b else '' }}">
     <p class="period-note">Period ending {{ year_a.get('period_end', '—') }}</p>
-
     {% if entity_b %}
     <table class="compare-table">
       <thead><tr><th>Metric</th><th>{{ ticker_a }}</th><th>{{ ticker_b }}</th></tr></thead>
@@ -600,6 +587,18 @@ PAGE_TEMPLATE = """
     {% endif %}
   </div>
 
+  <div id="trends" class="tab-content wide">
+    <p class="period-note">All available years · USD</p>
+    <div class="charts-grid">
+      <div class="chart-box"><canvas id="chart-revenue"></canvas></div>
+      <div class="chart-box"><canvas id="chart-net-income"></canvas></div>
+      <div class="chart-box"><canvas id="chart-gross-margin"></canvas></div>
+      <div class="chart-box"><canvas id="chart-operating-margin"></canvas></div>
+      <div class="chart-box"><canvas id="chart-free-cash-flow"></canvas></div>
+      <div class="chart-box"><canvas id="chart-roa"></canvas></div>
+    </div>
+  </div>
+
   {% endif %}
 </main>
 
@@ -607,13 +606,139 @@ PAGE_TEMPLATE = """
   Data sourced from SEC EDGAR XBRL Frames API &nbsp;·&nbsp; For informational purposes only, not investment advice.
 </footer>
 
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script>
-function showTab(evt, tabId) {
-  document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
-  document.querySelectorAll('.tab-button').forEach(el => el.classList.remove('active'));
-  document.getElementById(tabId).classList.add('active');
-  evt.currentTarget.classList.add('active');
-}
+  const combinedA = {{ combined_a_json | safe }};
+  const combinedB = {{ combined_b_json | safe }};
+  const tickerA = "{{ ticker_a }}";
+  const tickerB = "{{ ticker_b }}";
+
+  const yearsA = Object.keys(combinedA).sort();
+  const yearsB = Object.keys(combinedB).sort();
+
+  const sharedYears = (() => {
+  let years = (tickerB && yearsB.length)
+    ? yearsA.filter(y => yearsB.includes(y))
+    : yearsA;
+  // Only show last 10 years for cleaner charts
+  return years.slice(-10);
+})();
+
+  function getValues(combined, years, key) {
+    return years.map(y => {
+      const val = combined[y]?.[key];
+      return (val !== undefined && val !== null) ? val : null;
+    });
+  }
+
+  function toB(v) { return v !== null ? +(v / 1e9).toFixed(2) : null; }
+
+  const BASE_OPTS = {
+    responsive: true,
+    plugins: {
+      legend: {
+        position: 'top',
+        labels: { font: { family: 'IBM Plex Mono', size: 11 }, color: '#5c5a52' }
+      }
+    },
+    scales: {
+      x: { ticks: { font: { family: 'IBM Plex Mono', size: 10 }, color: '#5c5a52' }, grid: { color: '#ebe7dd' } },
+      y: { ticks: { font: { family: 'IBM Plex Mono', size: 10 }, color: '#5c5a52' }, grid: { color: '#ebe7dd' } }
+    }
+  };
+
+  const chartInstances = {};
+
+  function makeChart(canvasId, title, key, isPct) {
+    const ctx = document.getElementById(canvasId);
+    if (!ctx) return;
+
+    if (chartInstances[canvasId]) {
+      chartInstances[canvasId].destroy();
+      delete chartInstances[canvasId];
+    }
+
+    const suffix = isPct ? '%' : 'B';
+    const transform = isPct ? (v => v) : toB;
+
+    const datasets = [{
+      label: tickerA,
+      data: getValues(combinedA, sharedYears, key).map(transform),
+      borderColor: '#2a6b3f',
+      backgroundColor: 'rgba(42,107,63,0.08)',
+      tension: 0.3,
+      pointRadius: 4,
+      fill: false,
+    }];
+
+    if (tickerB && Object.keys(combinedB).length) {
+      datasets.push({
+        label: tickerB,
+        data: getValues(combinedB, sharedYears, key).map(transform),
+        borderColor: '#8a5a2e',
+        backgroundColor: 'rgba(138,90,46,0.08)',
+        tension: 0.3,
+        pointRadius: 4,
+        fill: false,
+      });
+    }
+
+    chartInstances[canvasId] = new Chart(ctx, {
+      type: 'line',
+      data: { labels: sharedYears.map(y => 'FY' + y), datasets },
+      options: {
+        ...BASE_OPTS,
+        plugins: {
+          ...BASE_OPTS.plugins,
+          title: {
+            display: true,
+            text: title + (isPct ? ' (%)' : ' ($B)'),
+            font: { family: 'Source Serif 4', size: 13, weight: '600' },
+            color: '#1c1c1a',
+            padding: { bottom: 10 }
+          },
+          tooltip: {
+            callbacks: {
+              label: ctx => ctx.dataset.label + ': ' + (ctx.parsed.y !== null ? ctx.parsed.y + suffix : '—')
+            }
+          }
+        },
+        scales: {
+          ...BASE_OPTS.scales,
+          y: {
+            ...BASE_OPTS.scales.y,
+            ticks: {
+              ...BASE_OPTS.scales.y.ticks,
+              callback: v => v + suffix
+            }
+          }
+        }
+      }
+    });
+  }
+
+  let chartsBuilt = false;
+
+  function buildCharts() {
+    if (!Object.keys(combinedA).length) return;
+    chartsBuilt = true;
+    setTimeout(() => {
+      makeChart('chart-revenue',          'Revenue',          'revenue',          false);
+      makeChart('chart-net-income',       'Net Income',       'net_income',       false);
+      makeChart('chart-gross-margin',     'Gross Margin',     'gross_margin',     true);
+      makeChart('chart-operating-margin', 'Operating Margin', 'operating_margin', true);
+      makeChart('chart-free-cash-flow',   'Free Cash Flow',   'free_cash_flow',   false);
+      makeChart('chart-roa',              'Return on Assets', 'roa',              true);
+    }, 50);
+  }
+
+  function showTab(evt, tabId) {
+    document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+    document.querySelectorAll('.tab-button').forEach(el => el.classList.remove('active'));
+    document.getElementById(tabId).classList.add('active');
+    evt.currentTarget.classList.add('active');
+    if (tabId === 'trends') buildCharts();
+  }
 </script>
 
 </body>
@@ -644,11 +769,13 @@ def index():
         if combined_a:
             fiscal_years = list(combined_a.keys())
             if combined_b:
-                # Only offer years both companies actually have data for
                 years_b = set(combined_b.keys())
                 fiscal_years = [fy for fy in fiscal_years if fy in years_b]
             if not selected_year or selected_year not in fiscal_years:
                 selected_year = fiscal_years[0] if fiscal_years else ""
+
+    combined_a_json = json.dumps(combined_a or {})
+    combined_b_json = json.dumps(combined_b or {})
 
     return render_template_string(
         PAGE_TEMPLATE,
@@ -658,6 +785,8 @@ def index():
         entity_b=entity_b,
         combined_a=combined_a or {},
         combined_b=combined_b or {},
+        combined_a_json=combined_a_json,
+        combined_b_json=combined_b_json,
         error=error,
         fiscal_years=fiscal_years,
         selected_year=selected_year,
@@ -677,4 +806,3 @@ def index():
 if __name__ == "__main__":
     app.run(debug=True, port=5050)
 
-    
